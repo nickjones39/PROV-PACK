@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Generic W3C PROV-JSON round-trip tests for the CompProGraph codec.
+Generic W3C PROV-JSON round-trip tests for the PROV-PACK codec.
 
 These exercise the parts of spec-compliant PROV-JSON that the OpenML-CC18 corpus
 the codec was originally tuned on does NOT contain, and which the three coverage
@@ -16,7 +16,7 @@ extensions added:
 
 Every test asserts EXACT (canonical-JSON) round-trip through BOTH public API
 paths -- the self-contained `compress_document` and the shared-model
-`CompProGraphCodec` -- and several also assert that the intended transform
+`ProvPackCodec` -- and several also assert that the intended transform
 actually fired (a marker is present) rather than silently falling back to the
 generic encoding. Two further tests re-check real corpora so the extensions
 cannot have regressed either path: an OpenML-CC18 document (the tuned path) and a
@@ -32,7 +32,7 @@ import json
 import os
 import sys
 
-import compprograph_compress as cpg
+import prov_pack as pp
 
 
 # The AgentDojo-PROV per-model corpora live under corpus-prov/ (six LLM models,
@@ -137,35 +137,26 @@ def build_w3c_doc():
 
 def _roundtrip_self_contained(doc):
     """Through compress_document / decompress_document, forced through JSON."""
-    pkg = cpg.compress_document(doc)
+    pkg = pp.compress_document(doc)
     pkg = json.loads(json.dumps(pkg, ensure_ascii=False))   # prove it serialises
-    return cpg.decompress_document(pkg)
+    return pp.decompress_document(pkg)
 
 
 def _roundtrip_shared_model(docs):
-    """Through a shared CompProGraphCodec; returns {name: restored_doc}. The model
+    """Through a shared ProvPackCodec; returns {name: restored_doc}. The model
     and every view are forced through JSON so we test the serialised forms."""
-    codec = cpg.CompProGraphCodec()
+    codec = pp.ProvPackCodec()
     views = {name: json.loads(json.dumps(codec.compress(d))) for name, d in docs.items()}
-    codec2 = cpg.CompProGraphCodec.from_model_json(codec.dump_model_json())
+    codec2 = pp.ProvPackCodec.from_model_json(codec.dump_model_json())
     return {name: codec2.decompress(v) for name, v in views.items()}
 
 
 def _section_markers(doc):
-    """Map each top-level section -> which transform encoded it, via a fresh codec."""
-    codec = cpg.CompProGraphCodec()
+    """Map each section -> which transform encoded it, via a fresh codec.
+    Bundle members' sections appear as "bundle/<bundle id>/<section>"."""
+    codec = pp.ProvPackCodec()
     view = codec.compress(doc)
-    out = {}
-    for k, v in view.items():
-        if isinstance(v, dict) and cpg.NODE_MARKER in v and len(v) == 1:
-            out[k] = "node"
-        elif isinstance(v, dict) and cpg.EDGE_MARKER in v and len(v) == 1:
-            out[k] = "edge"
-        elif isinstance(v, dict) and cpg.BUNDLE_MARKER in v and len(v) == 1:
-            out[k] = "bundle"
-        else:
-            out[k] = "generic"
-    return view, out
+    return view, codec.section_kinds(view)
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +166,7 @@ def _section_markers(doc):
 def test_self_contained_roundtrip():
     doc = build_w3c_doc()
     restored = _roundtrip_self_contained(doc)
-    assert cpg.canonical(restored) == cpg.canonical(doc), "self-contained round trip changed the doc"
+    assert pp.canonical(restored) == pp.canonical(doc), "self-contained round trip changed the doc"
 
 
 def test_shared_model_roundtrip():
@@ -183,7 +174,7 @@ def test_shared_model_roundtrip():
     # three identical copies must all reconstruct against the one shared model
     restored = _roundtrip_shared_model({"d1": doc, "d2": doc, "d3": doc})
     for name, r in restored.items():
-        assert cpg.canonical(r) == cpg.canonical(doc), f"shared-model round trip changed {name}"
+        assert pp.canonical(r) == pp.canonical(doc), f"shared-model round trip changed {name}"
 
 
 def test_extended_relations_are_columnar():
@@ -221,32 +212,30 @@ def test_offschema_typed_extras_preserved():
     assert g["ex:confidence"] == 0.97 and g["ex:ordinal"] == 3 and g["ex:flag"] is True
 
 
-def test_unknown_relation_falls_back_but_roundtrips():
-    """A relation type in NO schema uses the generic fallback yet stays lossless."""
+def test_unknown_relation_is_templated_and_roundtrips():
+    """A relation type in NO schema is still template-encoded (record shapes are
+    inferred from the data, not from REL_SCHEMA) and stays lossless."""
     doc = build_w3c_doc()
     _view, markers = _section_markers(doc)
-    assert markers["hadDictionaryMember"] == "generic"
+    assert markers["hadDictionaryMember"] == "edge"
     restored = _roundtrip_self_contained(doc)
-    assert cpg.canonical(restored["hadDictionaryMember"]) == cpg.canonical(doc["hadDictionaryMember"])
+    assert pp.canonical(restored["hadDictionaryMember"]) == pp.canonical(doc["hadDictionaryMember"])
 
 
 def test_bundles_are_recursed():
-    """Extension 3: the bundle section is encoded with the bundle marker, and the
-    nested documents are themselves templated/columnarised."""
-    view, markers = _section_markers(build_w3c_doc())
+    """The bundle section is encoded with the bundle marker, and the nested
+    documents are themselves template-encoded."""
+    _view, markers = _section_markers(build_w3c_doc())
     assert markers["bundle"] == "bundle", f"bundle should use BUNDLE_MARKER, got {markers['bundle']}"
-    # peek inside: the first bundle member's `used`/`entity` must be encoded, not raw
-    bids, bviews = view["bundle"][cpg.BUNDLE_MARKER]
-    inner = bviews[0]
-    assert cpg.NODE_MARKER in inner["entity"], "nested entity not templated"
-    assert cpg.EDGE_MARKER in inner["used"], "nested edge not columnarised"
-    assert cpg.EDGE_MARKER in inner["specializationOf"], "nested extended relation not columnarised"
+    assert markers["bundle/ex:bundle1/entity"] == "node", "nested entity not templated"
+    assert markers["bundle/ex:bundle1/used"] == "edge", "nested edge not templated"
+    assert markers["bundle/ex:bundle1/specializationOf"] == "edge", "nested extended relation not templated"
 
 
 def test_bundle_roundtrip_exact():
     doc = build_w3c_doc()
     restored = _roundtrip_self_contained(doc)
-    assert cpg.canonical(restored["bundle"]) == cpg.canonical(doc["bundle"])
+    assert pp.canonical(restored["bundle"]) == pp.canonical(doc["bundle"])
 
 
 def test_empty_and_degenerate_objects():
@@ -265,7 +254,7 @@ def test_empty_and_degenerate_objects():
     ]
     for doc in docs:
         restored = _roundtrip_self_contained(doc)
-        assert cpg.canonical(restored) == cpg.canonical(doc), f"degenerate object changed: {doc!r}"
+        assert pp.canonical(restored) == pp.canonical(doc), f"degenerate object changed: {doc!r}"
 
 
 def test_top_level_string_rejected():
@@ -274,7 +263,7 @@ def test_top_level_string_rejected():
     ValueError rather than silently corrupt."""
     for bad in ("hello", ""):
         try:
-            cpg.compress_document(bad)
+            pp.compress_document(bad)
         except ValueError:
             pass
         else:
@@ -282,7 +271,7 @@ def test_top_level_string_rejected():
     # Other non-object top-levels are out of spec but unambiguous: still exact.
     for ok in (42, 3.5, True, None, [1, "a", {"k": "v"}], []):
         restored = _roundtrip_self_contained(ok)
-        assert cpg.canonical(restored) == cpg.canonical(ok), f"non-object {ok!r} changed"
+        assert pp.canonical(restored) == pp.canonical(ok), f"non-object {ok!r} changed"
 
 
 def test_marker_named_keys_do_not_collide():
@@ -291,7 +280,7 @@ def test_marker_named_keys_do_not_collide():
     doc = {"entity": {"ex:x": {"$": "dollar", "#5": "hash", "_n": "node",
                                "_e": "edge", "_b": "bundle", "prov:type": "ex:T"}}}
     restored = _roundtrip_self_contained(doc)
-    assert cpg.canonical(restored) == cpg.canonical(doc), "marker-named keys collided"
+    assert pp.canonical(restored) == pp.canonical(doc), "marker-named keys collided"
 
 
 def test_non_prov_sidecars_excluded():
@@ -305,23 +294,25 @@ def test_non_prov_sidecars_excluded():
     were PROV documents, which inflated the document count (74 for a 72-task suite)
     and *lowered* the reported reduction, because a one-off manifest has no
     redundancy to share and expands under the codec."""
-    assert cpg.is_corpus_prov_file("x/prov/benign/task.json") is True
-    assert cpg.is_corpus_prov_file("x/prov/benign/task.transcript.json") is False
-    assert cpg.is_corpus_prov_file("x/manifest.json") is False
-    assert cpg.is_corpus_prov_file("x/checksums.sha256") is False
+    assert pp.is_corpus_prov_file("x/prov/benign/task.json") is True
+    assert pp.is_corpus_prov_file("x/prov/benign/task.transcript.json") is False
+    assert pp.is_corpus_prov_file("x/manifest.json") is False
+    assert pp.is_corpus_prov_file("x/checksums.sha256") is False
     # OpenML-CC18 sidecars
-    assert cpg.is_corpus_prov_file("x/corpus_manifest.json") is False
-    assert cpg.is_corpus_prov_file("x/conformance_report.json") is False
+    assert pp.is_corpus_prov_file("x/corpus_manifest.json") is False
+    assert pp.is_corpus_prov_file("x/conformance_report.json") is False
+    assert pp.is_corpus_prov_file("x/conformance_report_full.json") is False   # OpenML-to-PROV v1.1
+    assert pp.is_corpus_prov_file("x/._prov_abc.json") is False                # macOS AppleDouble
     # A graph whose name merely *contains* a sidecar name must still be kept.
-    assert cpg.is_corpus_prov_file("x/task_1/my_corpus_manifest.json") is True
-    assert cpg.is_corpus_prov_file("x/task_1/prov_manifest.json") is True
+    assert pp.is_corpus_prov_file("x/task_1/my_corpus_manifest.json") is True
+    assert pp.is_corpus_prov_file("x/task_1/prov_manifest.json") is True
 
     # And discovery on a real AgentDojo tree (if present) yields no sidecars.
     roots = [g for g in AGENTDOJO_ROOTS if glob.glob(g + "/prov/**/*.json", recursive=True)]
     if not roots:
         print("  (AgentDojo sidecar discovery check skipped: no corpus present)")
     else:
-        found = cpg.find_json_files_recursive(roots[0])
+        found = pp.find_json_files_recursive(roots[0])
         assert found, "expected to discover AgentDojo PROV graphs"
         assert not any(p.endswith(".transcript.json") or p.endswith("manifest.json")
                        for p in found), \
@@ -331,7 +322,7 @@ def test_non_prov_sidecars_excluded():
     if not os.path.isdir("prov_corpus_light"):
         print("  (OpenML sidecar discovery check skipped: no corpus present)")
         return
-    found = cpg.find_json_files_recursive("prov_corpus_light")
+    found = pp.find_json_files_recursive("prov_corpus_light")
     assert found, "expected to discover OpenML PROV graphs"
     leaked = [p for p in found
               if os.path.basename(p) in ("corpus_manifest.json", "conformance_report.json")]
@@ -344,7 +335,7 @@ def test_agentdojo_corpus_doc_not_regressed():
     samples = []
     for g in AGENTDOJO_ROOTS:
         per_model = sorted(p for p in glob.glob(g + "/prov/**/*.json", recursive=True)
-                           if cpg.is_corpus_prov_file(p))
+                           if pp.is_corpus_prov_file(p))
         samples += per_model[:15]       # a handful per model catches regressions
     if not samples:
         print("  (skipped: no AgentDojo-PROV corpus present)")
@@ -352,12 +343,12 @@ def test_agentdojo_corpus_doc_not_regressed():
     docs = {}
     for p in samples:
         doc = json.load(open(p, encoding="utf-8"))
-        assert cpg.canonical(_roundtrip_self_contained(doc)) == cpg.canonical(doc), \
+        assert pp.canonical(_roundtrip_self_contained(doc)) == pp.canonical(doc), \
             f"AgentDojo doc changed (self-contained): {p}"
         docs[p] = doc
     restored = _roundtrip_shared_model(docs)   # cross-document shared model
     for p, d in docs.items():
-        assert cpg.canonical(restored[p]) == cpg.canonical(d), \
+        assert pp.canonical(restored[p]) == pp.canonical(d), \
             f"AgentDojo doc changed (shared model): {p}"
     print(f"  (AgentDojo regression: {len(samples)} docs across {len({s.split('/')[1] for s in samples})} model(s))")
 
@@ -371,10 +362,161 @@ def test_openml_corpus_doc_not_regressed():
         print("  (skipped: no OpenML corpus doc with an entity section found)")
         return
     doc = json.load(open(sample, encoding="utf-8"))
-    assert cpg.canonical(_roundtrip_self_contained(doc)) == cpg.canonical(doc)
+    assert pp.canonical(_roundtrip_self_contained(doc)) == pp.canonical(doc)
     restored = _roundtrip_shared_model({"d": doc})
-    assert cpg.canonical(restored["d"]) == cpg.canonical(doc)
+    assert pp.canonical(restored["d"]) == pp.canonical(doc)
     print(f"  (regression doc: {sample})")
+
+
+# ---------------------------------------------------------------------------
+# PROV-PACK stages, one at a time
+# ---------------------------------------------------------------------------
+
+def _corpus_roundtrip(docs, fit=True):
+    """Shared-model round trip of a list of docs through serialised JSON; the
+    decoder is rebuilt from the model alone. Returns (views, model, restored)."""
+    codec = pp.ProvPackCodec()
+    if fit:
+        codec.fit(docs)
+    views = [json.loads(json.dumps(codec.compress(d), ensure_ascii=False)) for d in docs]
+    model_json = codec.dump_model_json()
+    dec = pp.ProvPackCodec.from_model_json(model_json)
+    restored = [dec.decompress(v) for v in views]
+    for d, r in zip(docs, restored):
+        assert pp.canonical(r) == pp.canonical(d), f"round trip changed a doc (fit={fit})"
+    return views, json.loads(model_json), restored
+
+
+def _synthetic_corpus(n=12):
+    """Small corpus with shared and per-document values, typed literals,
+    numbered and random-looking ids, hex digests and nested values."""
+    docs = []
+    for i in range(n):
+        run = "%032x" % (0x9e3779b97f4a7c15 * (i + 1) % (1 << 128))
+        docs.append({
+            "prefix": {"ex": "http://example.org/", "xsd": "http://www.w3.org/2001/XMLSchema#"},
+            "entity": {
+                f"ex:data/{run}_fold{k}": {
+                    "prov:type": {"$": "ex:Dataset", "type": "prov:QUALIFIED_NAME"},
+                    "ex:kind": "split" if k % 2 else "fold",
+                    "ex:uid": f"uid-{i}-{k}",
+                    "ex:sha256": ("%064x" % (i * 1000003 + k * 7919 + 12345)),
+                    "ex:size": 1000 + i * 10 + k,
+                    "ex:score": 0.5 + i / 100.0,
+                    "ex:flags": [True, None, 1.0, 1, "x"],
+                } for k in range(1, 5)
+            },
+            "activity": {f"ex:run/{run}": {"prov:startTime": f"2026-01-0{1 + i % 9}T00:00:0{i % 10}Z",
+                                           "ex:cfg": {"depth": i % 3, "name": "tree"}}},
+            "used": {f"_:u{k}": {"prov:activity": f"ex:run/{run}",
+                                 "prov:entity": f"ex:data/{run}_fold{k}",
+                                 "prov:role": "input"} for k in range(1, 5)},
+            "wasDerivedFrom": {f"_:d.{run[:8]}{k:02d}": {"prov:generatedEntity": f"ex:data/{run}_fold{k}",
+                                                        "prov:usedEntity": "ex:raw",
+                                                        "ex:rule": "r@1"} for k in range(1, 4)},
+        })
+    return docs
+
+
+def test_two_pass_and_online_roundtrip():
+    """Both encoding modes (with fit() and without) are lossless and decode
+    from the serialised model alone."""
+    docs = _synthetic_corpus()
+    _corpus_roundtrip(docs, fit=True)
+    _corpus_roundtrip(docs, fit=False)
+
+
+def test_local_vs_global_strings():
+    """A string used by several documents is global (in the model); a string
+    used by one document only stays in that document's local table."""
+    docs = _synthetic_corpus()
+    views, model, _ = _corpus_roundtrip(docs, fit=True)
+    assert "ex:raw" in model["dict"] and "input" in model["dict"]
+    assert "uid-3-2" not in model["dict"], "a one-document string leaked into the global dict"
+    local_literals = {e for v in views for e in v[0] if isinstance(e, str)}
+    assert "uid-3-2" in local_literals
+
+
+def test_identifier_split_and_hex_packing():
+    """Long ids sharing a prefix are stored as [ref(prefix), ref(suffix)], hex
+    runs as base64url, and both reconstruct exactly -- including odd-length,
+    uppercase, short and embedded hex runs."""
+    docs = _synthetic_corpus()
+    odd = {"entity": {"ex:e1": {"ex:h": "a" * 33, "ex:H": "ABCDEF" * 8, "ex:short": "abcdef0123",
+                                "ex:mid": "sha256-" + "0f" * 32 + "-tail", "ex:two": "00" * 16 + ":" + "ff" * 20}}}
+    views, _m, _ = _corpus_roundtrip(docs + [odd], fit=True)
+    entries = [e for v in views for e in v[0]]
+    assert any(isinstance(e, list) and all(isinstance(p, int) for p in e) for e in entries), "no split id"
+    assert any(isinstance(e, list) and any(isinstance(p, dict) and "h" in p for p in e) for e in entries), \
+        "no hex run packed"
+    assert pp._hex_pieces("ABCDEF" * 8) is None, "uppercase hex must not be packed"
+    for s in ("a" * 33, "0f" * 32, "x" + "ab" * 20 + "y", "ab" * 16 + "-" + "cd" * 17):
+        pieces = pp._hex_pieces(s)
+        rebuilt = "".join(p if isinstance(p, str) else pp._unhex(p["h"]) for p in pieces)
+        assert rebuilt == s, f"hex pieces changed {s!r}"
+
+
+def test_volatility_is_inferred_and_recorded():
+    """Per-document values (ex:uid, ex:sha256, references) are inferred volatile;
+    values shared across documents (ex:kind, prov:role, ex:rule) are folded into
+    templates. The inferred set is recorded in the model."""
+    docs = _synthetic_corpus(40)
+    _views, model, _ = _corpus_roundtrip(docs, fit=True)
+    vol = set(model["volatility"]["volatile_keys"])
+    for k in ("ex:uid", "ex:sha256", "prov:entity", "prov:generatedEntity"):
+        assert k in vol, f"{k} should be inferred volatile"
+    for k in ("ex:kind", "prov:role", "ex:rule", "prov:usedEntity", "prov:type"):
+        assert k not in vol, f"{k} should be stable (templated)"
+    assert model["volatility"]["mode"] == "two-pass"
+
+
+def test_record_id_runs_and_numbered_ids():
+    """Ids <prefix><decimal> are stored as prefix + deltas; leading zeros, mixed
+    prefixes, huge numbers and non-monotone orders still round-trip."""
+    cases = [
+        {f"_:u{k}": {"prov:entity": "ex:a"} for k in range(1, 40)},
+        {"_:u01": {"prov:entity": "ex:a"}, "_:u1": {"prov:entity": "ex:b"}, "_:u2": {"prov:entity": "ex:c"}},
+        {"_:u7": {"prov:entity": "ex:a"}, "_:v8": {"prov:entity": "ex:b"}},
+        {"x99999999999999": {"prov:entity": "ex:a"}, "x3": {"prov:entity": "ex:b"}, "x0": {}},
+        {"9": {"a": 1}, "10": {"a": 2}, "8": {"a": 3}, "": {"a": 4}},
+    ]
+    for sec in cases:
+        doc = {"used": sec}
+        assert pp.canonical(_roundtrip_self_contained(doc)) == pp.canonical(doc), f"ids changed: {list(sec)}"
+        _corpus_roundtrip([doc, doc], fit=True)
+    import random
+    rng = random.Random(7)
+    for _ in range(200):
+        xs = [rng.randint(-5, 30) for _ in range(rng.randint(0, 25))]
+        assert pp._runs_dec(pp._runs_enc(xs)) == xs
+        if xs:
+            assert pp._deltas_dec(pp._deltas_enc(xs)) == xs
+
+
+def test_value_code_edge_cases():
+    """The type-directed value code keeps int vs float vs bool vs null vs
+    string distinct, including strings that look like numbers or markers."""
+    vals = [0, -1, 1, 10 ** 30, -10 ** 30, 1.0, -0.0, 1e-300, 2.5, True, False, None,
+            "", "-1", "12", "$", "_n", "#3", "é中\U0001F600", [], {}, [[]], [{}],
+            {"$": "1", "type": "xsd:int"}, {"-1": 1, "0": [1, "1"]}, [1, "1", 1.0, True]]
+    doc = {"entity": {f"ex:v{i}": {"ex:val": v, "ex:same": v} for i, v in enumerate(vals)},
+           "ex:meta": {"list": vals, "nested": {"a": {"b": vals}}}}
+    assert pp.canonical(_roundtrip_self_contained(doc)) == pp.canonical(doc)
+    for fit in (True, False):
+        _corpus_roundtrip([doc, doc, {"ex:meta": vals}], fit=fit)
+
+
+def test_reloaded_model_keeps_compressing():
+    """A codec rebuilt from a model decodes old views and can compress new
+    documents; old views still decode against the grown model."""
+    docs = _synthetic_corpus(6)
+    codec = pp.ProvPackCodec().fit(docs[:4])
+    views = [codec.compress(d) for d in docs[:4]]
+    codec2 = pp.ProvPackCodec.from_model_json(codec.dump_model_json())
+    views += [codec2.compress(d) for d in docs[4:]]
+    dec = pp.ProvPackCodec.from_model_json(codec2.dump_model_json())
+    for d, v in zip(docs, views):
+        assert pp.canonical(dec.decompress(json.loads(json.dumps(v)))) == pp.canonical(d)
 
 
 # ---------------------------------------------------------------------------

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-CompProGraph Benchmarking Suite for IEEE Publication.
+PROV-PACK Benchmarking Suite for IEEE Publication.
 
-Reports, per corpus, the LOSSLESS compression achieved by CompProGraph Stage 1
-(structural compression) as a PERCENTAGE REDUCTION against the original
+Reports, per corpus, the LOSSLESS compression achieved by the PROV-PACK
+structural codec as a PERCENTAGE REDUCTION against the original
 PROV-JSON corpus:
 
     reduction% = (1 - compressed_bytes / original_bytes) * 100
@@ -16,25 +16,23 @@ Two figures are reported:
                     the reader can see how much of the headline reduction is
                     genuine structural de-duplication versus free whitespace
                     removal. It is NOT the method.
-  - Structural    : CompProGraph Stage 1 -- a corpus-wide string dictionary +
-                    supernode templates (Algorithm 1) + columnar edge encoding.
-                    This is the reported method.
+  - Structural    : PROV-PACK -- global/document-local string atoms,
+                    identifier splitting and hex packing, record templates with
+                    data-driven volatility, and compact value/id encoding
+                    (see prov_pack.py). This is the reported method.
 
 The structural reduction is also reported relative to the minified baseline
 (`struct_vs_minified_percent`) so the structural contribution is unambiguous.
 
 No general-purpose entropy coder (gzip/zstd/xz/brotli) is included in the
 reported pipeline: the contribution we measure is the *structural* redundancy
-removed by Stage 1, which is semantically meaningful and keeps the output a
+removed by the codec, which is semantically meaningful and keeps the output a
 queryable PROV-JSON-shaped artifact (unlike an opaque compressed blob). The
 structural stage is COMPLEMENTARY to entropy coding, not a competitor: applying
 a standard coder to the structural output reduces it further and is the
-recommended at-rest storage form. On the light corpus the structural payload
-compresses to ~97% total reduction under xz/brotli and ~96.7% under zstd,
-versus ~95.5% for gzip -- so gzip is the most portable but the weakest choice,
-and zstd is the recommended balance of ratio, speed, and fast decode. This
-headroom is discussed as a limitation rather than claimed as part of the
-structural result.
+recommended at-rest storage form. That headroom is discussed as a limitation
+rather than claimed as part of the structural result (the entropy-coded figures
+measured for the earlier codec do not carry over and must be re-measured).
 
 Losslessness is verified two ways: (1) an in-process canonical-JSON round-trip
 during compression, and (2) an independent full decompression of the persisted
@@ -42,8 +40,8 @@ artifact followed by a canonical comparison against the originals. The
 reconstruction never sees the original documents.
 
 Usage:
-  python benchmark_compprograph.py --corpus-dir /path/to/corpora --output results/
-  python benchmark_compprograph.py --corpus prov_corpus_light --output results/
+  python benchmark_prov_pack.py --corpus-dir /path/to/corpora --output results/
+  python benchmark_prov_pack.py --corpus prov_corpus_light --output results/
 
 Expected corpus structure:
   corpus_dir/
@@ -63,7 +61,7 @@ from dataclasses import dataclass, asdict
 from typing import Dict, List, Optional, Tuple, Any
 from pathlib import Path
 
-import compprograph_compress as compress_mod
+import prov_pack as compress_mod
 
 
 # =============================================================================
@@ -81,7 +79,7 @@ class BenchmarkResult:
     minified_bytes: int
     minified_reduction_percent: float
 
-    # The method: CompProGraph Stage 1 (structural, lossless)
+    # The method: PROV-PACK (structural, lossless)
     struct_bytes: int
     struct_reduction_percent: float          # vs. original on-disk corpus
     struct_vs_minified_percent: float         # vs. minified (the structural-only gain)
@@ -94,7 +92,7 @@ class BenchmarkResult:
     struct_roundtrip_failures: int = 0
 
     # Structural model stats
-    total_supernodes: int = 0
+    total_supernodes: int = 0      # record templates in the model (name kept for consumers)
     dict_strings: int = 0
     orig_nodes: int = 0
     orig_edges: int = 0
@@ -248,7 +246,7 @@ def measure_minified(files: List[str]) -> int:
 
 
 def measure_structural(input_dir: str, struct_out: str) -> Tuple[float, float, Dict[str, Any]]:
-    """Run Stage 1 with verification. Returns (compress_time_s, peak_mem_mb, agg)."""
+    """Run the codec with verification. Returns (compress_time_s, peak_mem_mb, agg)."""
     gc.collect()
     tracemalloc.start()
     t0 = time.perf_counter()
@@ -284,7 +282,7 @@ def run_full_benchmark(corpus_path: str, work_dir: str, mode_name: str) -> Bench
     print(f"  {minified_bytes:,} bytes  ({reduction_pct(minified_bytes, input_bytes):.1f}% reduction)")
 
     # --- The method: Structural (verified lossless) ---
-    print("\n[Structural] CompProGraph Stage 1 (dict + supernodes + columnar edges)...")
+    print("\n[Structural] PROV-PACK (string atoms + record templates, two-pass)...")
     struct_time, struct_mem, struct_agg = measure_structural(corpus_path, struct_out)
     struct_bytes = structural_payload_size(struct_out)
     struct_lossless = bool(struct_agg.get("lossless"))
@@ -455,7 +453,7 @@ def generate_latex_table(results: List[BenchmarkResult], output_dir: str):
     # Main: percentage reduction + losslessness.
     latex = r"""\begin{table}[htbp]
 \centering
-\caption{CompProGraph Lossless Structural Compression (\% reduction)}
+\caption{PROV-PACK Lossless Structural Compression (\% reduction)}
 \label{tab:compression}
 \begin{tabular}{lrrrrc}
 \toprule
@@ -475,11 +473,11 @@ def generate_latex_table(results: List[BenchmarkResult], output_dir: str):
     # Runtime/memory + model stats.
     latex_perf = r"""\begin{table}[htbp]
 \centering
-\caption{CompProGraph Runtime, Memory, and Model Size}
+\caption{PROV-PACK Runtime, Memory, and Model Size}
 \label{tab:performance}
 \begin{tabular}{lrrrrrr}
 \toprule
-\textbf{Mode} & \textbf{Files} & \textbf{Compress} & \textbf{Decompress} & \textbf{Peak Mem} & \textbf{Supernodes} & \textbf{Dict} \\
+\textbf{Mode} & \textbf{Files} & \textbf{Compress} & \textbf{Decompress} & \textbf{Peak Mem} & \textbf{Templates} & \textbf{Dict} \\
               &                & (s)               & (s)                 & (MB)              &                     & (strings)     \\
 \midrule
 """
@@ -524,12 +522,12 @@ def save_results_json(results: List[BenchmarkResult], output_dir: str,
 
 def main():
     parser = argparse.ArgumentParser(
-        description='CompProGraph Benchmarking Suite for IEEE Publication',
+        description='PROV-PACK Benchmarking Suite for IEEE Publication',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  python benchmark_compprograph.py --corpus-dir /path/to/corpora --output results/
-  python benchmark_compprograph.py --corpus prov_corpus_light --output results/
+  python benchmark_prov_pack.py --corpus-dir /path/to/corpora --output results/
+  python benchmark_prov_pack.py --corpus prov_corpus_light --output results/
         """,
     )
     parser.add_argument('--corpus-dir', type=str,
@@ -587,7 +585,7 @@ Examples:
         print(f"  - {name}: {path}")
 
     os.makedirs(args.output, exist_ok=True)
-    work_dir = args.work_dir or tempfile.mkdtemp(prefix="compprograph_bench_")
+    work_dir = args.work_dir or tempfile.mkdtemp(prefix="prov_pack_bench_")
     os.makedirs(work_dir, exist_ok=True)
 
     results: List[BenchmarkResult] = []
@@ -645,9 +643,8 @@ Examples:
     all_lossless = all(r.struct_lossless for r in results)
     print(f"All pipelines lossless across all corpora: {all_lossless}")
     print("\nNote: figures above are the STRUCTURAL stage only (no entropy coder).")
-    print("      A general-purpose coder (zstd/xz/brotli; gzip is the weakest)")
-    print("      applied to the structural output pushes total lossless reduction")
-    print("      higher (~96-97% on light) -- see the limitations discussion.")
+    print("      A general-purpose coder (zstd/xz/brotli) applied to the structural")
+    print("      output reduces it further -- see the limitations discussion.")
     print(f"\nResults saved to: {args.output}/")
 
     if failures:

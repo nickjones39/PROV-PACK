@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# CompProGraph -- lossless structural codec for PROV-JSON provenance corpora.
+# PROV-PACK -- lossless structural codec for PROV-JSON provenance corpora.
 #
 # The evaluation corpora and the benchmark output are large (~4.6 GB together)
 # and are released separately as data artifacts, not through git. They are
