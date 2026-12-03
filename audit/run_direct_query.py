@@ -25,7 +25,7 @@ run_dict_baseline.py (same seed and sample). Timings are machine-specific: --kee
 
 Run run_audit.py first: this script reads the compressed corpus it leaves in $TMPDIR/prov_pack_audit/struct.
 
-usage: python3.15 audit/run_direct_query.py [--limit N] [--struct DIR] [--dict-size 112640] [--level 19] [--jobs 12]
+usage: python3.15 audit/run_direct_query.py [--limit N] [--struct DIR] [--dict-size 1048576] [--level 19] [--jobs 12]
                                       [--repeat 3] [--keep | --reuse]
 """
 import argparse, hashlib, json, multiprocessing as mp, os, random, shutil, statistics, sys, time
@@ -293,10 +293,10 @@ def main():
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--struct", default=os.path.join(os.path.dirname(WORK), "prov_pack_audit", "struct"),
                     help="the compressed corpus written by run_audit.py")
-    ap.add_argument("--dict-size", type=int, default=112_640)
+    ap.add_argument("--dict-size", type=int, default=1 << 20)
     ap.add_argument("--level", type=int, default=19)
     ap.add_argument("--jobs", type=int, default=12)
-    ap.add_argument("--repeat", type=int, default=1)
+    ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--keep", action="store_true", help="keep the zstd frames and dictionaries for a later --reuse run")
     ap.add_argument("--reuse", action="store_true", help="reuse frames and dictionaries kept by an earlier run")
     ap.add_argument("--out", default=os.path.join(A.FRAMEWORK, "results", "llm", "direct_query.json"))

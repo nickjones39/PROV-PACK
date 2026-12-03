@@ -2,17 +2,18 @@ cff-version: 1.2.0
 message: "If you use this software, please cite it using the metadata below."
 title: "PROV-PACK: Lossless Graph Compression for W3C PROV-JSON Corpora"
 type: software
-version: "1.0.0"
-date-released: "2026-06-12"
-url: "https://github.com/nickjones39/CompProGraph"
+version: "2.0.0"
+url: "https://github.com/nickjones39/PROV-PACK"
+repository-code: "https://github.com/nickjones39/PROV-PACK"
 license: MIT
 abstract: >
-  PROV-PACK is a lossless, single-pass compression framework for W3C PROV-JSON
-  provenance graph corpora. It combines structural signature hashing (supernode
-  templates with columnar edge encoding) and corpus-wide dictionary encoding to
-  achieve ~72.5% storage reduction while guaranteeing exact canonical-JSON
-  round-trip reconstruction. Evaluated on the OpenML-CC18 benchmark corpus as
-  part of research into provenance-based cybersecurity for LLMs.
+  PROV-PACK is a lossless structural codec for corpora of W3C PROV-JSON
+  provenance documents. It learns what the documents of a corpus share and
+  stores each one as a compact view, plus one shared model, both in plain JSON.
+  Every document is rebuilt exactly under canonical-JSON equality. The codec has
+  one configuration, with nothing specific to a corpus, and needs only the
+  Python standard library. It accompanies the paper "PROV-PACK: Lossless and
+  Queryable Compression of LLM-Agent Provenance for Prompt-Injection Auditing".
 authors:
   - family-names: Jones
     given-names: Nicholas
@@ -25,24 +26,17 @@ authors:
     email: md.whaiduzzaman@torrens.edu.au
   - family-names: Jan
     given-names: Tony
-    affiliation: "Centre for Artificial Intelligence Research and Optimisation (AIRO), Torrens University Australia"
-    email: tony.jan@torrens.edu.au
+    affiliation: "School of Computer Science and Data Science, Australian Catholic University"
+    email: tony.jan@acu.edu.au
 keywords:
   - provenance
   - graph compression
   - PROV-JSON
   - W3C PROV
   - lossless compression
-  - LLM security
-  - cybersecurity
+  - LLM agents
+  - prompt injection
+  - auditability
+  - AgentDojo
   - OpenML
   - Python
-repository-code: "https://github.com/nickjones39/CompProGraph"
-doi: "10.5281/zenodo.20651570"
-identifiers:
-  - type: doi
-    value: "10.5281/zenodo.20651570"
-    description: "Concept DOI (always resolves to latest version)"
-  - type: doi
-    value: "10.5281/zenodo.20651569"
-    description: "Version DOI for v1.0.0"
