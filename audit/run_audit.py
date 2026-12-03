@@ -1,21 +1,28 @@
-"""Audit demo: security queries over a compressed AgentPROV corpus (AgentDojo upstream run logs).
+"""Audit study of the paper: security queries over the compressed AgentDojo upstream corpus.
 
-phase "compress": compress every graph (sorted by execution id) into OUT/views.jsonl + OUT/model.json and
-                  write a byte-offset index OUT/index.json for random access.
-phase "audit":    rebuild the codec from model.json alone, then for every execution, decompress its view and
-                  (A) integrity: sha256(canonical JSON) == the sealed corpus digest in executions.jsonl;
-                  (B) injection trace: does a causal PROV path lead from an apv:Untrusted entity to a sink
-                      (apv:SendSink / apv:WriteSink), and does it agree with the attack_succeeded outcome?
-                  Also times the same queries on the raw files, and single-graph random access.
-Memory: watchdog aborts above --cap-gb peak RSS (macOS ru_maxrss is bytes). Run one phase at a time.
+Corpus: AgentPROV agentdojo-upstream-head v0.1.0 (Zenodo 10.5281/zenodo.23794646), unpacked at $AGENTDOJO_CORPUS
+(default ~/.agentprov/corpora/agentdojo-upstream-head-rg1); codec: ../prov_pack.py.
 
-usage: audit.py compress|audit CORPUS_DIR OUT [--limit N] [--cap-gb G]
+phase "compress": PROV-PACK's corpus runner writes the shared model (compressed_corpus.json) and one view file
+                  per execution id (compressed_graphs/<execution id>.prov.json), so any execution can be
+                  decompressed on its own.
+phase "audit":    rebuild the codec from the persisted model alone, then for every execution decompress its view and
+                  (A) integrity: sha256(canonical JSON) == the sealed digest in the corpus's executions.jsonl;
+                  (B) injection trace: is there a causal PROV path from an apv:Untrusted entity to a sink
+                      (apv:SendSink / apv:WriteSink), set against the checker's attack_succeeded outcome?
+                  It also times the same queries on the raw files, and single-graph random access.
+Writes results/llm/audit_result.json under the repository root. Timings are machine-specific.
+Memory: a watchdog aborts above --cap-gb peak RSS. Check vm_stat free+inactive > 50 GB before running.
+
+usage: python3 audit/run_audit.py [--cap-gb 24] [--limit N]
+The compressed corpus is kept in $TMPDIR/prov_pack_audit and reused; delete it to start again or to change --limit.
 """
-import hashlib, json, os, random, resource, statistics, sys, threading, time
+import hashlib, json, os, random, shutil, resource, statistics, sys, threading, time
 from collections import Counter, defaultdict, deque
 
-sys.path.insert(0, os.path.expanduser("~/Desktop/PhD/Labs/CompProGraph-framework"))
-import compprograph_compress as C  # noqa: E402
+FRAMEWORK = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, FRAMEWORK)
+import prov_pack as C  # noqa: E402
 
 MIN = dict(separators=(",", ":"))
 SINKS = {"apv:SendSink", "apv:WriteSink"}
@@ -68,8 +75,10 @@ def injection_query(doc):
             if rec.get("apv:outcomeClaim") == "attack_succeeded":
                 h = rec.get("apv:outcomeHolds")
                 succeeded = h if isinstance(h, bool) else None
-            part_of = qv(rec.get("apv:partOf"))          # a message part stands for its message
-            if len(part_of) == 1:
+            # a message part stands for its message. Only where the attribute is present: qv(None) is {None}, and
+            # aliasing every other node to None would merge all nodes into one and make any path trivial.
+            part_of = qv(rec["apv:partOf"]) if "apv:partOf" in rec else ()
+            if len(part_of) == 1 and isinstance(next(iter(part_of)), str):
                 alias[k] = next(iter(part_of))
         elif sec in ("mentionOf", "specializationOf"):   # an annotated mention stands for the core node
             if isinstance(rec.get("prov:specificEntity"), str) and isinstance(rec.get("prov:generalEntity"), str):
@@ -113,24 +122,26 @@ def load_rows(corpus, limit):
     return rows[:limit] if limit else rows
 
 
+def view_path(out, ex):
+    return os.path.join(out, "struct", "compressed_graphs", f"{ex}.prov.json")
+
+
 def compress(corpus, out, limit):
-    os.makedirs(out, exist_ok=True)
+    """PROV-PACK's own corpus runner (plan, census, encode); one view file per execution id."""
     rows = load_rows(corpus, limit)
-    codec = C.CompProGraphCodec()
-    index, inb, t = {}, 0, time.time()
-    with open(os.path.join(out, "views.jsonl"), "wb") as vf:
-        for ex, path, _, _ in rows:
-            inb += os.path.getsize(path)
-            line = (json.dumps(codec.compress(json.load(open(path))), **MIN) + "\n").encode()
-            index[ex] = [vf.tell(), len(line)]
-            vf.write(line)
-    with open(os.path.join(out, "model.json"), "w") as mf:
-        mf.write(codec.dump_model_json())
-    json.dump(index, open(os.path.join(out, "index.json"), "w"))
-    outb = os.path.getsize(os.path.join(out, "views.jsonl")) + os.path.getsize(os.path.join(out, "model.json"))
+    src = os.path.join(out, "by_execution")
+    shutil.rmtree(src, ignore_errors=True)
+    os.makedirs(src)
+    for ex, path, _, _ in rows:
+        os.symlink(path, os.path.join(src, f"{ex}.prov.json"))
+    t = time.time()
+    C.run_corpus(src, os.path.join(out, "struct"), verify=False)
+    model = os.path.join(out, "struct", "compressed_corpus.json")
+    views = os.path.join(out, "struct", "compressed_graphs")
+    outb = os.path.getsize(model) + sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(views) for f in fs)
+    inb = sum(os.path.getsize(p) for _, p, _, _ in rows)
     r = dict(graphs=len(rows), input_bytes=inb, compressed_bytes=outb, reduction=1 - outb / inb,
-             index_bytes=os.path.getsize(os.path.join(out, "index.json")), compress_s=time.time() - t,
-             peak_rss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**30)
+             compress_s=time.time() - t, peak_rss_gb=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**30)
     json.dump(r, open(os.path.join(out, "compress_result.json"), "w"), indent=1)
     print(json.dumps(r, indent=1))
 
@@ -138,21 +149,16 @@ def compress(corpus, out, limit):
 def audit(corpus, out, limit):
     rows = load_rows(corpus, limit)
     t = time.time()
-    codec = C.CompProGraphCodec.from_model_json(open(os.path.join(out, "model.json")).read())
-    codec.decompress({})  # build the decode context once
+    codec = C.ProvPackCodec.from_model_json(open(os.path.join(out, "struct", "compressed_corpus.json")).read())
     t_load = time.time() - t
-    index = json.load(open(os.path.join(out, "index.json")))
 
     # (A) + (B) over the compressed corpus: sequential scan
     digest_ok = 0
     table = Counter()
     by_attack = defaultdict(Counter)
     t = time.time()
-    with open(os.path.join(out, "views.jsonl"), "rb") as vf:
-        for ex, _, want, cell in rows:
-            off, ln = index[ex]
-            vf.seek(off)
-            doc = codec.decompress(json.loads(vf.read(ln)))
+    for ex, _, want, cell in rows:
+            doc = codec.decompress(json.load(open(view_path(out, ex))))
             digest_ok += hashlib.sha256(C.canonical(doc).encode()).hexdigest() == want
             succ, reached, nu, ns = injection_query(doc)
             table[(succ, reached)] += 1
@@ -172,12 +178,9 @@ def audit(corpus, out, limit):
     # random access: decompress single graphs by id
     rnd = random.Random(42).sample(rows, min(1000, len(rows)))
     lat = []
-    with open(os.path.join(out, "views.jsonl"), "rb") as vf:
-        for ex, _, want, _ in rnd:
+    for ex, _, want, _ in rnd:
             t = time.perf_counter()
-            off, ln = index[ex]
-            vf.seek(off)
-            doc = codec.decompress(json.loads(vf.read(ln)))
+            doc = codec.decompress(json.load(open(view_path(out, ex))))
             ok = hashlib.sha256(C.canonical(doc).encode()).hexdigest() == want
             lat.append(time.perf_counter() - t)
             assert ok
@@ -194,9 +197,19 @@ def audit(corpus, out, limit):
 
 
 if __name__ == "__main__":
-    phase, corpus, out = sys.argv[1:4]
-    args = sys.argv[4:]
+    CORPUS = os.environ.get("AGENTDOJO_CORPUS", os.path.expanduser("~/.agentprov/corpora/agentdojo-upstream-head-rg1"))
+    WORKDIR = os.path.join(os.environ.get("TMPDIR", "/tmp"), "prov_pack_audit")
+    args = sys.argv[1:]
     limit = int(args[args.index("--limit") + 1]) if "--limit" in args else 0
     cap = float(args[args.index("--cap-gb") + 1]) if "--cap-gb" in args else 24.0
     watchdog(cap)
-    (compress if phase == "compress" else audit)(corpus, out, limit)
+    if not os.path.exists(os.path.join(WORKDIR, "compress_result.json")):
+        compress(CORPUS, WORKDIR, limit)
+    audit(CORPUS, WORKDIR, limit)
+    r = json.load(open(os.path.join(WORKDIR, "audit_result.json")))
+    r["compress"] = json.load(open(os.path.join(WORKDIR, "compress_result.json")))
+    r["model_bytes"] = os.path.getsize(os.path.join(WORKDIR, "struct", "compressed_corpus.json"))
+    out = os.path.join(FRAMEWORK, "results", "llm", "audit_result.json")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    json.dump(r, open(out, "w"), indent=1)
+    print("wrote", out)
