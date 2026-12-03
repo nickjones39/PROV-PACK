@@ -1116,8 +1116,10 @@ class ProvPackCodec:
         """Template census (a second read-only pass, only when `docs` can be
         iterated again): count, under the frozen plan, how many documents use
         each full template. Templates used by 2+ documents are registered now,
-        most-used first (short ids); records whose full template would serve a
-        single document are encoded with a lean template instead."""
+        most-used first (short ids), ties in the order of their text so that the
+        same corpus always gives the same model and views; records whose full
+        template would serve a single document are encoded with a lean template
+        instead."""
         M = self._M
         reg = M.reg
         vol = M.volatile
@@ -1149,7 +1151,7 @@ class ProvPackCodec:
                                 seen_here.add(txt)
             for t in seen_here:
                 df[t] = df.get(t, 0) + 1
-        common = sorted((t for t, n in df.items() if n >= 2), key=lambda t: -df[t])
+        common = sorted((t for t, n in df.items() if n >= 2), key=lambda t: (-df[t], t))
         del df
         for t in common:
             reg._index[t] = len(reg.texts)

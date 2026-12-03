@@ -30,6 +30,7 @@ Or under pytest:                            pytest test_generic_provjson.py
 import glob
 import json
 import os
+import subprocess
 import sys
 
 import prov_pack as pp
@@ -517,6 +518,24 @@ def test_reloaded_model_keeps_compressing():
     dec = pp.ProvPackCodec.from_model_json(codec2.dump_model_json())
     for d, v in zip(docs, views):
         assert pp.canonical(dec.decompress(json.loads(json.dumps(v)))) == pp.canonical(d)
+
+
+def test_output_is_independent_of_hash_seed():
+    """The same corpus gives the same model and views in every process: the
+    numbering of templates must not follow Python's per-process string
+    hashing, which changes the iteration order of sets from run to run."""
+    child = ("import hashlib, json, sys; sys.path.insert(0, sys.argv[1]); "
+             "import prov_pack as pp, test_generic_provjson as t; "
+             "docs = t._synthetic_corpus(8); codec = pp.ProvPackCodec().fit(docs); "
+             "views = [codec.compress(d) for d in docs]; "
+             "print(hashlib.sha256(json.dumps([views, codec.dump_model_json()]).encode()).hexdigest())")
+    here = os.path.dirname(os.path.abspath(__file__))
+    seen = set()
+    for seed in ("0", "1", "2", "3", "4"):
+        out = subprocess.check_output([sys.executable, "-c", child, here],
+                                      env=dict(os.environ, PYTHONHASHSEED=seed), text=True)
+        seen.add(out.strip())
+    assert len(seen) == 1, f"{len(seen)} different outputs over five hash seeds"
 
 
 # ---------------------------------------------------------------------------
