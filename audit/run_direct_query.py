@@ -71,13 +71,19 @@ class DirectQuery:
             stable, vkeys = self.templates[g]
             w = {k: self._where(stable, vkeys, k) for k in
                  ("apv:integrity", "apv:securityRole", "apv:outcomeClaim", "apv:outcomeHolds", "apv:partOf")}
+            # only a message part stands for what it is part of (run_audit.is_message_part). The type is settled here
+            # when it is stable; otherwise it is read per record
+            ty = self._where(stable, vkeys, "prov:type")
+            if ty is None or (ty[0] == "s" and "apv:MessagePart" not in qv(ty[1])):
+                w["apv:partOf"] = None
             # a template none of whose records can matter is skipped by run length alone
             idle = all(x is None for x in w.values()) or (
                 all(x is None or x[0] == "s" for x in w.values())
                 and "apv:Untrusted" not in qv(stable.get("apv:integrity"))
                 and not (qv(stable.get("apv:securityRole")) & SINKS)
                 and stable.get("apv:outcomeClaim") != "attack_succeeded"
-                and "apv:partOf" not in stable)
+                and w["apv:partOf"] is None)
+            w["prov:type"] = ty
             p = self._node[g] = (len(vkeys), None if idle else w)
         return p
 
@@ -141,7 +147,7 @@ class DirectQuery:
                         h = get(w["apv:outcomeHolds"], cells, ci)
                         state[0] = h if isinstance(h, bool) else None
                     v = get(w["apv:partOf"], cells, ci)
-                    if v is not _ABSENT:
+                    if v is not _ABSENT and "apv:MessagePart" in qv(get(w["prov:type"], cells, ci)):
                         po = qv(v)
                         if len(po) == 1 and isinstance(next(iter(po)), str):
                             alias[k] = next(iter(po))
@@ -185,7 +191,7 @@ class DirectQuery:
                     if rec.get("apv:outcomeClaim") == "attack_succeeded":
                         h = rec.get("apv:outcomeHolds")
                         state[0] = h if isinstance(h, bool) else None
-                    po = qv(rec["apv:partOf"]) if "apv:partOf" in rec else ()
+                    po = qv(rec["apv:partOf"]) if A.is_message_part(rec) else ()
                     if len(po) == 1 and isinstance(next(iter(po)), str):
                         alias[k] = next(iter(po))
                 elif name in ALIAS:

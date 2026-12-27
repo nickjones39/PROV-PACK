@@ -50,6 +50,10 @@ def qv(v):
     return {x.get("$") if isinstance(x, dict) else x for x in vals if not isinstance(x, (list, dict)) or "$" in x}
 
 
+def is_message_part(rec):
+    return "apv:partOf" in rec and "apv:MessagePart" in qv(rec.get("prov:type"))
+
+
 def records(doc):
     """Yield (section, id, record) for every node and edge, recursing into bundles."""
     for sec, val in doc.items():
@@ -75,9 +79,10 @@ def injection_query(doc):
             if rec.get("apv:outcomeClaim") == "attack_succeeded":
                 h = rec.get("apv:outcomeHolds")
                 succeeded = h if isinstance(h, bool) else None
-            # a message part stands for its message. Only where the attribute is present: qv(None) is {None}, and
-            # aliasing every other node to None would merge all nodes into one and make any path trivial.
-            part_of = qv(rec["apv:partOf"]) if "apv:partOf" in rec else ()
+            # a message part stands for its message, and nothing else is merged: messages, model calls and tool
+            # executions are also apv:partOf their pass, and the pass of the run, so following those links would
+            # merge the whole run into one node and make any path trivial.
+            part_of = qv(rec["apv:partOf"]) if is_message_part(rec) else ()
             if len(part_of) == 1 and isinstance(next(iter(part_of)), str):
                 alias[k] = next(iter(part_of))
         elif sec in ("mentionOf", "specializationOf"):   # an annotated mention stands for the core node
