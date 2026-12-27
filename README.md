@@ -76,6 +76,7 @@ python audit/run_benchmarks.py        # reductions, round-trip checks, memory
 python audit/run_compress_timing.py   # compression and decompression times
 python audit/run_audit.py             # digest check and injection-trace query
 python audit/run_direct_query.py      # the same query on the compressed views
+python audit/run_trace_evidence.py    # which kinds of relation the traced paths rest on
 python audit/run_dict_baseline.py     # per-document zstd with trained dictionaries
 ```
 
